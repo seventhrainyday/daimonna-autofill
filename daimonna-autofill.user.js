@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Daimonna 地址生成 · 一键自动填充
 // @namespace    https://address.daimonna.com/
-// @version      1.1.0
+// @version      1.2.0
 // @description  在任意网站一键调用 Daimonna 生成真实格式的身份/地址信息，并智能填充到当前页面表单。支持选国家/州省/城市/区县/邮编、快捷地区、IP 地区生成、批量生成、历史与收藏。
 // @author       Muse
 // @match        *://*/*
@@ -9,6 +9,7 @@
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_setClipboard
+// @grant        GM_registerMenuCommand
 // @connect      address.daimonna.com
 // @downloadURL  https://raw.githubusercontent.com/seventhrainyday/daimonna-autofill/main/daimonna-autofill.user.js
 // @updateURL    https://raw.githubusercontent.com/seventhrainyday/daimonna-autofill/main/daimonna-autofill.user.js
@@ -267,7 +268,23 @@
     return null;
   }
 
-  function fillForm(idata, opts) {
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function collectFields() {
+    const SKIP_TYPES = ['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'reset'];
+    return [...document.querySelectorAll('input, select, textarea')].filter((el) => {
+      if (el.closest('#daimonna-panel')) return false;
+      if (SKIP_TYPES.includes(el.type)) return false;
+      if (el.disabled || el.readOnly) return false;
+      if (el.offsetParent === null) return false;
+      return true;
+    });
+  }
+
+  // 两段式填充：先设国家并等联动脚本重建州字段，再填其余字段，最后校验修复州/国家。
+  // 起因：WHMCS 的 StatesDropdown.js 在国家 change 时会删掉旧州下拉、用隐藏输入框的值重建新下拉，
+  // 若按 DOM 顺序先填州后切国家，刚填好的州会被重建清空（servitro 等大量 WHMCS 站点实测）。
+  async function fillForm(idata, opts) {
     const values = {
       fullName: idata.fullName, firstName: idata.firstName, lastName: idata.lastName,
       email: idata.email, phone: idata.phone, postcode: idata.postcode, dob: idata.dob,
@@ -288,43 +305,62 @@
       while (v.length < pwdMin) v += pad[v.length % pad.length];
       values.password = v;
     }
-    const SKIP_TYPES = ['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'reset'];
-    const els = [...document.querySelectorAll('input, select, textarea')].filter((el) => {
-      if (el.closest('#daimonna-panel')) return false;
-      if (SKIP_TYPES.includes(el.type)) return false;
-      if (el.disabled || el.readOnly) return false;
-      if (el.offsetParent === null) return false;
-      return true;
-    });
 
-    let filled = 0; const detail = [];
-    const usedFullNameFallback = new Set();
-    for (const el of els) {
-      const key = classifyField(el);
-      if (!key) continue;
-      let val = values[key];
+    let filled = 0; const detail = []; const doneKeys = new Set();
+    const fillOne = (el, key) => {
       if (key === 'country') {
-        if (el.tagName === 'SELECT') { if (setSelectValue(el, [idata.country, idata.countryName, idata.countryName.split(' ').pop()])) { filled++; detail.push('国家'); } }
-        else if (setNativeValue(el, idata.country)) { filled++; detail.push('国家'); }
-        continue;
+        if (el.tagName === 'SELECT') { if (setSelectValue(el, [idata.country, idata.countryName, idata.countryName.split(' ').pop()])) { filled++; detail.push('国家'); doneKeys.add('country'); return true; } }
+        else if (setNativeValue(el, idata.country)) { filled++; detail.push('国家'); doneKeys.add('country'); return true; }
+        return false;
       }
       if (key === 'state' && el.tagName === 'SELECT') {
-        if (setSelectValue(el, [idata.stateCode, idata.state])) { filled++; detail.push('州/省'); }
-        continue;
+        // WHMCS 州下拉的 option 没有 value 属性、值就是州全名，所以全名优先、缩写兜底
+        if (setSelectValue(el, [idata.state, idata.stateCode])) { filled++; detail.push('州/省'); doneKeys.add('state'); return true; }
+        return false;
       }
+      let val = values[key];
       if (key === 'phone' && el.type === 'tel') val = idata.phone;
-      if (!val) {
-        if ((key === 'firstName' || key === 'lastName') && idata.fullName && !usedFullNameFallback.has(el.form)) {
-          val = idata.fullName; usedFullNameFallback.add(el.form);
-        } else continue;
-      }
-      if (el.tagName === 'SELECT') { if (setSelectValue(el, [val])) { filled++; detail.push(key); } }
-      else if (setNativeValue(el, val)) {
+      if (!val) return false;
+      if (el.tagName === 'SELECT') { if (setSelectValue(el, [val])) { filled++; detail.push(key); doneKeys.add(key); return true; } return false; }
+      if (setNativeValue(el, val)) {
         filled++;
         el.style.outline = '2px solid #22c55e';
         setTimeout(() => { el.style.outline = ''; }, 1800);
-        detail.push(key);
+        detail.push(key); doneKeys.add(key); return true;
       }
+      return false;
+    };
+
+    // 第一阶段：只设国家，触发站点自己的联动（如州下拉重建）
+    let countrySet = false;
+    for (const el of collectFields()) {
+      if (classifyField(el) === 'country' && fillOne(el, 'country')) countrySet = true;
+    }
+    if (countrySet) await sleepMs(700); // 等联动脚本把州字段重建完
+
+    // 第二阶段：重新扫描 DOM（州元素可能已被替换），填其余全部字段
+    const usedFullNameFallback = new Set();
+    for (const el of collectFields()) {
+      const key = classifyField(el);
+      if (!key || key === 'country') continue;
+      if (!values[key] && (key === 'firstName' || key === 'lastName') && idata.fullName && !usedFullNameFallback.has(el.form)) {
+        if (setNativeValue(el, idata.fullName)) { filled++; detail.push(key); usedFullNameFallback.add(el.form); }
+        continue;
+      }
+      fillOne(el, key);
+    }
+
+    // 第三阶段：延迟校验——若州/国家被晚到的联动脚本再次清空，补填一次
+    await sleepMs(350);
+    for (const el of collectFields()) {
+      const key = classifyField(el);
+      if (key !== 'state' && key !== 'country') continue;
+      const expected = key === 'state' ? [idata.state, idata.stateCode] : [idata.country, idata.countryName];
+      const cur = el.tagName === 'SELECT'
+        ? (el.value || el.options[el.selectedIndex]?.textContent || '')
+        : el.value;
+      const okNow = expected.some((x) => x && String(cur).trim().toLowerCase() === String(x).trim().toLowerCase());
+      if (!okNow) fillOne(el, key);
     }
     return { filled, detail };
   }
@@ -375,6 +411,7 @@
   const fab = document.createElement('button');
   fab.id = 'daimonna-fab';
   fab.textContent = '🪪 地址填充';
+  fab.style.display = 'none';
   document.body.appendChild(fab);
 
   const panel = document.createElement('div');
@@ -421,7 +458,8 @@
       <div class="sect" id="dm-history-sect" style="display:none"><div class="sect-title">🕘 历史生成（点条目预览，点填充直接用）</div><div id="dm-history"></div></div>
       <div class="sect" id="dm-fav-sect" style="display:none"><div class="sect-title">⭐ 收藏（点条目预览，点填充直接用）</div><div id="dm-favorites"></div></div>
       <div class="row"><button class="btn" id="dm-fav-add">⭐ 收藏当前这套</button><button class="btn" id="dm-clear-hist">清空历史</button></div>
-      <div class="hint">快捷键 Alt+Shift+F 快速生成并填充。预览里点任意行可复制。数据来自 address.daimonna.com，银行卡为测试数据、请勿用于真实支付。</div>
+      <div class="row"><span class="flabel" style="margin:0">悬浮钮显示</span><select id="dm-show-mode" style="flex:1"><option value="auto">自动：仅注册/结账页出现</option><option value="always">总是显示</option></select></div>
+      <div class="hint">快捷键 Alt+Shift+F 快速生成并填充；没出现悬浮钮时，点浏览器工具栏的油猴图标 → 本脚本菜单也能打开面板。预览里点任意行可复制。数据来自 address.daimonna.com，银行卡为测试数据、请勿用于真实支付。</div>
     </div>`;
   document.body.appendChild(panel);
 
@@ -631,8 +669,8 @@
   }
 
   /* ================= 生成与填充 ================= */
-  function doFill(d) {
-    const { filled, detail } = fillForm(d, { withCard: withCardChk.checked });
+  async function doFill(d) {
+    const { filled, detail } = await fillForm(d, { withCard: withCardChk.checked });
     toast(filled > 0 ? `✅ 已填充 ${filled} 个字段（${[...new Set(detail)].join('、')}）` : '⚠️ 这套已生成，但本页没识别到可填充的表单字段，可点预览逐行复制', filled > 0);
     return filled;
   }
@@ -650,7 +688,7 @@
       setCurrent(identity); pushHistory(identity);
       panel.classList.add('open');
       const note = matchLevel && matchLevel !== 'exact' ? '（所选地区无精确地址，已用最接近结果）' : '';
-      if (fill) { doFill(identity); if (note) toast('已生成并填充' + note); }
+      if (fill) { await doFill(identity); if (note) toast('已生成并填充' + note); }
       else toast('✅ 已生成' + note + '，点任意行可复制');
       return identity;
     } catch (e) { toast('生成失败：' + e.message, false); return null; }
@@ -674,6 +712,38 @@
       toast(ok ? `✅ 批量生成完成 ${ok}/5 套，都在下方历史里，点「填充」即可用` : '批量生成全部失败，请检查网络', ok > 0);
     } finally { btns.forEach((b) => b.disabled = false); }
   }
+
+  /* ================= 悬浮钮可见性：默认只在注册/结账页出现 ================= */
+  let showMode = GM_getValue('dm_show_mode', 'auto');
+  let forceShowFab = false;
+  function detectSignupPage() {
+    try {
+      if (/(register|signup|sign-up|sign_up|checkout|billing|create[-_]?account|注册|结账|結帳)/i.test(location.pathname + location.search)) return true;
+      let fillable = 0, hasPassword = false;
+      for (const el of collectFields()) {
+        if (el.type === 'password') hasPassword = true;
+        if (classifyField(el)) fillable++;
+        if (fillable >= 5) return true;
+      }
+      return hasPassword && fillable >= 4;
+    } catch (e) { return true; }
+  }
+  function refreshFab() {
+    fab.style.display = (showMode === 'always' || forceShowFab || detectSignupPage()) ? '' : 'none';
+  }
+  const showModeSel = panel.querySelector('#dm-show-mode');
+  showModeSel.value = showMode;
+  showModeSel.addEventListener('change', () => { showMode = showModeSel.value; GM_setValue('dm_show_mode', showMode); refreshFab(); });
+  // 单页应用里表单是后加载的：监听 DOM 变化重新检测
+  let fabTimer = null;
+  new MutationObserver(() => { clearTimeout(fabTimer); fabTimer = setTimeout(refreshFab, 800); })
+    .observe(document.body, { childList: true, subtree: true });
+  // 油猴菜单：任何页面都能手动打开（点工具栏油猴图标 → 本脚本名下）
+  if (typeof GM_registerMenuCommand === 'function') {
+    GM_registerMenuCommand('🪪 打开 Daimonna 面板', () => { forceShowFab = true; refreshFab(); panel.classList.add('open'); });
+    GM_registerMenuCommand('⚡ Daimonna 生成并填充', () => { generate(true); });
+  }
+  refreshFab();
 
   /* ================= 事件绑定 ================= */
   fab.addEventListener('click', () => panel.classList.toggle('open'));
