@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Daimonna 地址生成 · 一键自动填充
 // @namespace    https://address.daimonna.com/
-// @version      1.2.2
+// @version      1.2.3
 // @description  在任意网站一键调用 Daimonna 生成真实格式的身份/地址信息，并智能填充到当前页面表单。支持选国家/州省/城市/区县/邮编、快捷地区、IP 地区生成、批量生成、历史与收藏。
 // @author       Muse
 // @match        *://*/*
@@ -44,12 +44,12 @@
   const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 
   function toast(msg, ok = true) {
-    let t = $('#daimonna-toast');
+    let t = uiRoot.querySelector('#daimonna-toast');
     if (!t) {
       t = document.createElement('div');
       t.id = 'daimonna-toast';
-      t.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:2147483647;background:#111827;color:#fff;padding:10px 16px;border-radius:10px;font-size:13px;box-shadow:0 8px 30px rgba(0,0,0,.35);max-width:86vw;text-align:center;transition:opacity .3s;pointer-events:none;';
-      document.body.appendChild(t);
+      t.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:2147483647;background:#111827;color:#fff;-webkit-text-fill-color:#fff;padding:10px 16px;border-radius:10px;font-size:13px;box-shadow:0 8px 30px rgba(0,0,0,.35);max-width:86vw;text-align:center;transition:opacity .3s;pointer-events:none;';
+      uiRoot.appendChild(t);
     }
     t.textContent = msg;
     t.style.background = ok ? '#111827' : '#b91c1c';
@@ -426,20 +426,29 @@
   }
 
   /* ================= UI 面板 ================= */
+  // 隔离宿主：整个 UI 放进 Shadow DOM——站点 CSS 伸不进来、站点脚本也删不掉我们的样式。
+  // 起因：部分站点（wedos 商城、openbt 等）会覆盖/清掉页面里的外来 style，面板被打回无样式裸 HTML 掉到页面最下方；
+  // 另一些站点给 button 等元素设了白色字，面板没给按钮写死颜色时就被染成白字看不见（nic.ua 实测）。
+  const uiHost = document.createElement('div');
+  uiHost.id = 'daimonna-host';
+  uiHost.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;';
+  document.body.appendChild(uiHost);
+  let uiRoot = uiHost;
+  try { uiRoot = uiHost.attachShadow({ mode: 'open' }); } catch (e) { /* 极老浏览器退回普通容器 */ }
   const style = document.createElement('style');
   style.textContent = `
     #daimonna-fab{position:fixed;right:18px;bottom:18px;z-index:2147483646;background:#2563eb;color:#fff;border:none;border-radius:999px;padding:11px 16px;font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 8px 24px rgba(37,99,235,.45);}
     #daimonna-fab:hover{background:#1d4ed8}
-    #daimonna-panel{position:fixed;right:18px;bottom:66px;z-index:2147483646;width:356px;max-width:calc(100vw - 24px);background:#fff;color:#111827;border:1px solid #e5e7eb;border-radius:14px;box-shadow:0 16px 48px rgba(0,0,0,.22);font-size:13px;overflow:hidden;display:none;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;}
+    #daimonna-panel{position:fixed;right:18px;bottom:66px;z-index:2147483646;width:356px;max-width:calc(100vw - 24px);background:#fff;color:#111827;color-scheme:light;border:1px solid #e5e7eb;border-radius:14px;box-shadow:0 16px 48px rgba(0,0,0,.22);font-size:13px;overflow:hidden;display:none;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;}
     #daimonna-panel.open{display:block}
     #daimonna-panel header{display:flex;justify-content:space-between;align-items:center;background:#eff6ff;padding:10px 12px;font-weight:700;}
-    #daimonna-panel header button{background:none;border:none;cursor:pointer;font-size:16px;color:#6b7280;}
+    #daimonna-panel header button{background:none;border:none;cursor:pointer;font-size:16px;color:#6b7280;-webkit-text-fill-color:#6b7280;}
     #daimonna-panel .body{padding:12px;display:flex;flex-direction:column;gap:8px;max-height:68vh;overflow:auto;}
     #daimonna-panel .row{display:flex;gap:8px;align-items:center;}
-    #daimonna-panel select,#daimonna-panel input[type="text"]{width:100%;padding:8px;border:1px solid #d1d5db;border-radius:8px;background:#fff;font-size:13px;box-sizing:border-box;}
+    #daimonna-panel select,#daimonna-panel input[type="text"]{width:100%;padding:8px;border:1px solid #d1d5db;border-radius:8px;background:#fff;color:#111827;-webkit-text-fill-color:#111827;font-size:13px;box-sizing:border-box;}
     #daimonna-panel select:disabled,#daimonna-panel input:disabled{background:#f3f4f6;color:#9ca3af;}
-    #daimonna-panel .btn{flex:1;padding:9px 6px;border-radius:9px;border:1px solid #d1d5db;background:#fff;cursor:pointer;font-weight:600;font-size:13px;}
-    #daimonna-panel .btn.primary{background:#2563eb;color:#fff;border-color:#2563eb;}
+    #daimonna-panel .btn{flex:1;padding:9px 6px;border-radius:9px;border:1px solid #d1d5db;background:#fff;color:#111827;-webkit-text-fill-color:#111827;cursor:pointer;font-weight:600;font-size:13px;}
+    #daimonna-panel .btn.primary{background:#2563eb;color:#fff;-webkit-text-fill-color:#fff;border-color:#2563eb;}
     #daimonna-panel .btn:disabled{opacity:.55;cursor:wait;}
     #daimonna-panel .btn.small{flex:0 0 auto;padding:5px 10px;font-size:12px;}
     #daimonna-panel label.chk{display:flex;gap:6px;align-items:center;color:#374151;cursor:pointer;}
@@ -452,7 +461,7 @@
     #daimonna-panel .combo-item .cnt{color:#9ca3af;font-size:11px;white-space:nowrap;}
     #daimonna-panel .combo-item.none{color:#9ca3af;cursor:default;}
     #daimonna-panel .chips{display:flex;flex-wrap:wrap;gap:5px;}
-    #daimonna-panel .chip{border:1px solid #bfdbfe;background:#eff6ff;color:#1d4ed8;border-radius:999px;padding:3px 9px;font-size:12px;cursor:pointer;}
+    #daimonna-panel .chip{border:1px solid #bfdbfe;background:#eff6ff;color:#1d4ed8;-webkit-text-fill-color:#1d4ed8;border-radius:999px;padding:3px 9px;font-size:12px;cursor:pointer;}
     #daimonna-panel .chip:hover{background:#dbeafe}
     #daimonna-panel .sect{border-top:1px dashed #e5e7eb;padding-top:8px;}
     #daimonna-panel .sect-title{font-weight:700;font-size:12px;color:#374151;margin-bottom:5px;}
@@ -466,18 +475,18 @@
     #daimonna-panel .hint{color:#9ca3af;font-size:12px;line-height:1.5;}
     #daimonna-panel a{color:#2563eb;}
   `;
-  document.head.appendChild(style);
+  uiRoot.appendChild(style);
 
   const fab = document.createElement('button');
   fab.id = 'daimonna-fab';
   fab.textContent = '🪪 地址填充';
   fab.style.display = 'none';
-  document.body.appendChild(fab);
+  uiRoot.appendChild(fab);
 
   const panel = document.createElement('div');
   panel.id = 'daimonna-panel';
   panel.innerHTML = `
-    <header><span>Daimonna 身份生成 <small style="color:#6b7280;font-weight:400">v1.2.2</small></span><button id="dm-close" title="关闭">✕</button></header>
+    <header><span>Daimonna 身份生成 <small style="color:#6b7280;font-weight:400">v1.2.3</small></span><button id="dm-close" title="关闭">✕</button></header>
     <div class="body">
       <span class="flabel">国家 / 地区</span>
       <select id="dm-country">${COUNTRIES.map(([c, n]) => `<option value="${c}">${n}</option>`).join('')}</select>
@@ -521,7 +530,7 @@
       <div class="row"><span class="flabel" style="margin:0">悬浮钮显示</span><select id="dm-show-mode" style="flex:1"><option value="auto">自动：仅注册/结账页出现</option><option value="always">总是显示</option></select></div>
       <div class="hint">快捷键 Alt+Shift+F 快速生成并填充；没出现悬浮钮时，点浏览器工具栏的油猴图标 → 本脚本菜单也能打开面板。预览里点任意行可复制。数据来自 address.daimonna.com，银行卡为测试数据、请勿用于真实支付。</div>
     </div>`;
-  document.body.appendChild(panel);
+  uiRoot.appendChild(panel);
 
   /* ================= 状态 ================= */
   const countrySel = panel.querySelector('#dm-country');
