@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Daimonna 地址生成 · 一键自动填充
 // @namespace    https://address.daimonna.com/
-// @version      1.2.3
+// @version      1.2.4
 // @description  在任意网站一键调用 Daimonna 生成真实格式的身份/地址信息，并智能填充到当前页面表单。支持选国家/州省/城市/区县/邮编、快捷地区、IP 地区生成、批量生成、历史与收藏。
 // @author       Muse
 // @match        *://*/*
@@ -431,12 +431,11 @@
   // 另一些站点给 button 等元素设了白色字，面板没给按钮写死颜色时就被染成白字看不见（nic.ua 实测）。
   const uiHost = document.createElement('div');
   uiHost.id = 'daimonna-host';
-  uiHost.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;';
+  uiHost.style.cssText = 'all:initial;position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;';
   document.body.appendChild(uiHost);
   let uiRoot = uiHost;
   try { uiRoot = uiHost.attachShadow({ mode: 'open' }); } catch (e) { /* 极老浏览器退回普通容器 */ }
-  const style = document.createElement('style');
-  style.textContent = `
+  const PANEL_CSS = `
     #daimonna-fab{position:fixed;right:18px;bottom:18px;z-index:2147483646;background:#2563eb;color:#fff;border:none;border-radius:999px;padding:11px 16px;font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 8px 24px rgba(37,99,235,.45);}
     #daimonna-fab:hover{background:#1d4ed8}
     #daimonna-panel{position:fixed;right:18px;bottom:66px;z-index:2147483646;width:356px;max-width:calc(100vw - 24px);background:#fff;color:#111827;color-scheme:light;border:1px solid #e5e7eb;border-radius:14px;box-shadow:0 16px 48px rgba(0,0,0,.22);font-size:13px;overflow:hidden;display:none;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;}
@@ -475,18 +474,31 @@
     #daimonna-panel .hint{color:#9ca3af;font-size:12px;line-height:1.5;}
     #daimonna-panel a{color:#2563eb;}
   `;
+  // 关键：构造式样式表（adoptedStyleSheets）不受站点 CSP 的 style-src 拦截；
+  // 普通 <style> 元素在 maxmind 这类带 nonce 型 style-src 的站点会被 CSP 直接拦掉，
+  // 面板随即失去全部样式、连 display:none 都没了，裸内容溢到页面上（用户实测「打开就不正常显示」）。
+  try {
+    if (uiRoot.host && 'adoptedStyleSheets' in uiRoot) {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(PANEL_CSS);
+      uiRoot.adoptedStyleSheets = [sheet];
+    }
+  } catch (e) { /* 不支持构造式样式表的老浏览器走下面的 <style> 兜底 */ }
+  const style = document.createElement('style');
+  style.textContent = PANEL_CSS;
   uiRoot.appendChild(style);
 
   const fab = document.createElement('button');
   fab.id = 'daimonna-fab';
   fab.textContent = '🪪 地址填充';
+  fab.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483646;background:#2563eb;color:#fff;-webkit-text-fill-color:#fff;border:none;border-radius:999px;padding:11px 16px;font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 8px 24px rgba(37,99,235,.45);pointer-events:auto;';
   fab.style.display = 'none';
   uiRoot.appendChild(fab);
 
   const panel = document.createElement('div');
   panel.id = 'daimonna-panel';
   panel.innerHTML = `
-    <header><span>Daimonna 身份生成 <small style="color:#6b7280;font-weight:400">v1.2.3</small></span><button id="dm-close" title="关闭">✕</button></header>
+    <header><span>Daimonna 身份生成 <small style="color:#6b7280;font-weight:400">v1.2.4</small></span><button id="dm-close" title="关闭">✕</button></header>
     <div class="body">
       <span class="flabel">国家 / 地区</span>
       <select id="dm-country">${COUNTRIES.map(([c, n]) => `<option value="${c}">${n}</option>`).join('')}</select>
@@ -530,6 +542,7 @@
       <div class="row"><span class="flabel" style="margin:0">悬浮钮显示</span><select id="dm-show-mode" style="flex:1"><option value="auto">自动：仅注册/结账页出现</option><option value="always">总是显示</option></select></div>
       <div class="hint">快捷键 Alt+Shift+F 快速生成并填充；没出现悬浮钮时，点浏览器工具栏的油猴图标 → 本脚本菜单也能打开面板。预览里点任意行可复制。数据来自 address.daimonna.com，银行卡为测试数据、请勿用于真实支付。</div>
     </div>`;
+  panel.style.cssText = 'position:fixed;right:18px;bottom:66px;z-index:2147483646;width:356px;max-width:calc(100vw - 24px);background:#fff;color:#111827;-webkit-text-fill-color:#111827;border:1px solid #e5e7eb;border-radius:14px;box-shadow:0 16px 48px rgba(0,0,0,.22);font-size:13px;overflow:hidden;display:none;pointer-events:auto;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;';
   uiRoot.appendChild(panel);
 
   /* ================= 状态 ================= */
@@ -750,13 +763,14 @@
   }
 
   async function generate(fill, extra = {}) {
+    await ensureInit();
     const btns = panel.querySelectorAll('.btn');
     btns.forEach((b) => b.disabled = true);
     try {
       toast('正在生成 ' + countrySel.value + ' 地址…');
       const { identity, matchLevel } = await fetchIdentity(countrySel.value, { ...genOpts(), ...extra });
       setCurrent(identity); pushHistory(identity);
-      panel.classList.add('open');
+      setPanelOpen(true);
       const note = matchLevel && matchLevel !== 'exact' ? '（所选地区无精确地址，已用最接近结果）' : '';
       if (fill) { await doFill(identity); if (note) toast('已生成并填充' + note); }
       else toast('✅ 已生成' + note + '，点任意行可复制');
@@ -766,6 +780,7 @@
   }
 
   async function generateBatch() {
+    await ensureInit();
     const btns = panel.querySelectorAll('.btn');
     btns.forEach((b) => b.disabled = true);
     let ok = 0;
@@ -778,7 +793,7 @@
           pushHistory(identity); ok++;
         } catch (e) { /* 单套失败跳过 */ }
       }
-      panel.classList.add('open');
+      setPanelOpen(true);
       toast(ok ? `✅ 批量生成完成 ${ok}/5 套，都在下方历史里，点「填充」即可用` : '批量生成全部失败，请检查网络', ok > 0);
     } finally { btns.forEach((b) => b.disabled = false); }
   }
@@ -796,7 +811,7 @@
         if (fillable >= 5) return true;
       }
       return hasPassword && fillable >= 4;
-    } catch (e) { return true; }
+    } catch (e) { return false; }
   }
   function refreshFab() {
     fab.style.display = (showMode === 'always' || forceShowFab || detectSignupPage()) ? '' : 'none';
@@ -806,18 +821,23 @@
   showModeSel.addEventListener('change', () => { showMode = showModeSel.value; GM_setValue('dm_show_mode', showMode); refreshFab(); });
   // 单页应用里表单是后加载的：监听 DOM 变化重新检测
   let fabTimer = null;
-  new MutationObserver(() => { clearTimeout(fabTimer); fabTimer = setTimeout(refreshFab, 800); })
-    .observe(document.body, { childList: true, subtree: true });
+  new MutationObserver((muts) => {
+    if (document.hidden) return;
+    const relevant = muts.some((m) => [...m.addedNodes].some((n) => n.nodeType === 1
+      && (n.matches?.('form,input,select,textarea') || n.querySelector?.('form,input,select,textarea'))));
+    if (!relevant) return;
+    clearTimeout(fabTimer); fabTimer = setTimeout(refreshFab, 800);
+  }).observe(document.body, { childList: true, subtree: true });
   // 油猴菜单：任何页面都能手动打开（点工具栏油猴图标 → 本脚本名下）
   if (typeof GM_registerMenuCommand === 'function') {
-    GM_registerMenuCommand('🪪 打开 Daimonna 面板', () => { forceShowFab = true; refreshFab(); panel.classList.add('open'); });
+    GM_registerMenuCommand('🪪 打开 Daimonna 面板', () => { forceShowFab = true; refreshFab(); setPanelOpen(true); });
     GM_registerMenuCommand('⚡ Daimonna 生成并填充', () => { generate(true); });
   }
   refreshFab();
 
   /* ================= 事件绑定 ================= */
-  fab.addEventListener('click', () => panel.classList.toggle('open'));
-  panel.querySelector('#dm-close').addEventListener('click', () => panel.classList.remove('open'));
+  fab.addEventListener('click', () => setPanelOpen(!panel.classList.contains('open')));
+  panel.querySelector('#dm-close').addEventListener('click', () => setPanelOpen(false));
   countrySel.addEventListener('change', () => {
     GM_setValue('dm_country', countrySel.value);
     residentialChk.checked = countrySel.value === 'CN';
@@ -861,8 +881,18 @@
     if (e.altKey && e.shiftKey && e.code === 'KeyF') { e.preventDefault(); generate(true); }
   });
 
-  /* ================= 初始化 ================= */
-  (async function init() {
+  /* ================= 初始化（懒加载） ================= */
+  // 以前每个页面一打开就发两个接口请求（州列表+快捷配置），普通页面根本用不上；
+  // 改为首次打开面板或首次生成时才初始化，非注册页上脚本几乎零存在感。
+  let inited = false;
+  function setPanelOpen(open) {
+    panel.classList.toggle('open', open);
+    panel.style.display = open ? 'block' : 'none';
+    if (open) ensureInit();
+  }
+  async function ensureInit() {
+    if (inited) return;
+    inited = true;
     const saved = GM_getValue('dm_filters', null);
     await loadRegions(saved && saved.country === countrySel.value ? saved.regionId : null);
     if (saved && saved.country === countrySel.value) {
@@ -873,5 +903,5 @@
     renderShortcuts();
     if (current) renderPreview(current);
     renderHistory(); renderFavorites();
-  })();
+  }
 })();
